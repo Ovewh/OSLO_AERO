@@ -305,8 +305,8 @@ contains
        call t_stopf('oslo_microp_hetfrz_save')
     end if
 
-    ! initialize time-varying parameters
-    do ilev = top_lev, pver
+    ! Aerosol concentrations and their diagnostics are calculated on all levels.
+    do ilev = 1, pver
        do icol = 1, ncol
           rho(icol,ilev) = state1%pmid(icol,ilev)/(rair*state1%t(icol,ilev))
        end do

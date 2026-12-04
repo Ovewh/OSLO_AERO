@@ -22,7 +22,8 @@ module oslo_aero_ndrop
   use cam_logfile,       only: iulog
   use perf_mod,          only: t_startf, t_stopf
   !
-  use oslo_aero_share,   only: calculateNumberMedianRadius
+  use oslo_aero_share,   only: calculateNumberMedianRadius, calculateLognormalCDF
+  use oslo_aero_share,   only: originalNumberMedianRadius, originalSigma
   use oslo_aero_share,   only: getNumberOfTracersInMode, getNumberOfAerosolTracers
   use oslo_aero_share,   only: getCloudTracerName, getTracerIndex
   use oslo_aero_share,   only: fillAerosolTracerList, fillInverseAerosolTracerList
@@ -59,6 +60,11 @@ module oslo_aero_ndrop
        0.05_r8, 0.08_r8, 0.12_r8, 0.2_r8, 0.3_r8, 0.45_r8, 0.6_r8, 0.75_r8, 1.0_r8/)
   character(len=8), parameter :: ccn_name(psat)= (/'CCN1  ', 'CCN2  ', 'CCN3  ', 'CCN4  ', 'CCN5  ', &
        'CCN6  ', 'CCN7  ', 'CCN005', 'CCN008', 'CCN012', 'CCN020', 'CCN030', 'CCN045', 'CCN060', 'CCN075', 'CCN100'/)
+
+  integer, parameter :: n_conccn = 5
+  integer, parameter :: conccn_diameter_nm(n_conccn) = (/ 3, 10, 60, 100, 500 /)
+  character(len=9), parameter :: conccn_name(n_conccn) = &
+       (/ 'CONCCN3  ', 'CONCCN10 ', 'CONCCN60 ', 'CONCCN100', 'CONCCN500' /)
 
   ! indices in state and pbuf structures
   integer :: numliq_idx = -1
@@ -103,9 +109,42 @@ module oslo_aero_ndrop
 contains
 !===============================================================================
 
+  subroutine output_conccn(ncol, lchnk, numberConcentration, numberMedianRadius, sigma)
+    integer, intent(in) :: ncol, lchnk
+    real(r8), intent(in) :: numberConcentration(pcols,pver,0:nmodes)
+    real(r8), intent(in) :: numberMedianRadius(pcols,pver,nmodes), sigma(pcols,pver,nmodes)
+
+    integer :: icut, icol, ilev, imode
+    real(r8) :: cutoffRadius, fraction
+    real(r8) :: conccn(pcols,pver)
+
+    do icut = 1, n_conccn
+       if (.not. hist_fld_active(conccn_name(icut))) cycle
+
+       cutoffRadius = 0.5e-9_r8 * conccn_diameter_nm(icut)
+       ! Swapping radius and median in the CDF evaluates the upper tail without cancellation.
+       fraction = calculateLognormalCDF(originalNumberMedianRadius(0), cutoffRadius, originalSigma(0))
+       conccn(:ncol,:) = max(numberConcentration(:ncol,:,0), 0._r8) * fraction
+       do imode = 1, nmodes
+          do ilev = 1, pver
+             do icol = 1, ncol
+                if (numberConcentration(icol,ilev,imode) > 0._r8) then
+                   fraction = calculateLognormalCDF(numberMedianRadius(icol,ilev,imode), &
+                        cutoffRadius, sigma(icol,ilev,imode))
+                   conccn(icol,ilev) = conccn(icol,ilev) + numberConcentration(icol,ilev,imode) * fraction
+                end if
+             end do
+          end do
+       end do
+       call outfld(conccn_name(icut), conccn(:ncol,:), ncol, lchnk)
+    end do
+  end subroutine output_conccn
+
+!===============================================================================
+
   subroutine ndrop_init_oslo()
 
-    integer            :: ii, itrac, ispec, imode, mm, ilev, isat
+    integer            :: ii, itrac, ispec, imode, mm, ilev, isat, icut
     integer            :: nspec_max    ! max number of species in a mode
     character(len=32)  :: tmpname
     character(len=32)  :: tmpname_cw
@@ -259,6 +298,11 @@ contains
        varName = "HYGRO"//trim(modeString)
        call addfld(varName, (/ 'lev' /),'A','-','Hygroscopicity '//modeString)
        if(history_aerosol)call add_default(varName, 1, ' ')
+    end do
+    do icut = 1, n_conccn
+       write(long_name,'(a,i0,a)') 'Dry aerosol number concentration with diameter greater than ', &
+            conccn_diameter_nm(icut), ' nm'
+       call addfld(conccn_name(icut), (/ 'lev' /), 'A', '#/m3', trim(long_name))
     end do
     call addfld('CCN1',(/ 'lev' /), 'A','#/cm3','CCN concentration at S=0.02%')
     call addfld('CCN2',(/ 'lev' /), 'A','#/cm3','CCN concentration at S=0.05%')
@@ -574,6 +618,7 @@ contains
        varName = "HYGRO"//trim(modeString)
        call outfld(varName, hygroscopicity(:ncol,:,imode), ncol,lchnk)
     end do
+    call output_conccn(ncol, lchnk, numberConcentration, numberMedianRadius, sigma)
     call t_stopf('ndrop_calculateNumberMedianRadius')
 
     alert = .FALSE.
